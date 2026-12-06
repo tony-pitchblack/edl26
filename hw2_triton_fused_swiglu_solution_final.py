@@ -227,12 +227,28 @@ def report_counters(csv_path, name, phase):
     read = sum(value(row, dram_read) for row in rows)
     written = sum(value(row, dram_write) for row in rows)
     print(f"{name} {phase}: {len(rows)} kernels, DRAM read {read:,.0f} B, write {written:,.0f} B")
+    logical_read, logical_write = logical_profile_bytes(name, phase)
+    print(
+        f"  Logical read {logical_read:,} B, write {logical_write:,} B "
+        f"(measured difference {100 * (read / logical_read - 1):+.1f}% read, "
+        f"{100 * (written / logical_write - 1):+.1f}% write)"
+    )
     for row in rows:
         print(
             f"  read {value(row, dram_read):,.0f} B, write {value(row, dram_write):,.0f} B, "
             f"DRAM {value(row, dram_util):.1f}%, SM {value(row, sm_util):.1f}%  {row['Kernel Name']}"
         )
     return True
+
+
+def logical_profile_bytes(name, phase):
+    passes = {
+        "eager": {"forward": (3, 2), "backward": (6, 3)},
+        "fused": {"forward": (2, 1), "backward": (3, 2)},
+    }
+    read, write = passes["eager" if name == "eager" else "fused"][phase]
+    tensor_bytes = SHAPE[0] * SHAPE[1] * 2
+    return read * tensor_bytes, write * tensor_bytes
 
 
 def profile_swiglu(directory):
@@ -250,6 +266,7 @@ def profile_swiglu(directory):
                     result = subprocess.run(
                         [
                             ncu, "--profile-from-start", "off", "--page", "raw", "--csv",
+                            "--print-units", "base",
                             "--metrics", ",".join(PROFILE_METRICS), *worker, "ncu",
                         ],
                         stdout=output,
@@ -258,6 +275,9 @@ def profile_swiglu(directory):
                     )
                 if result.returncode == 0 and report_counters(csv_path, name, phase):
                     continue
+                for line in csv_path.read_text().splitlines():
+                    if line.lstrip().startswith("==ERROR=="):
+                        print(line)
                 print(f"Nsight Compute counters unavailable. See {csv_path}.")
                 counters_available = False
             subprocess.run([*worker, "kernels"], check=True)
